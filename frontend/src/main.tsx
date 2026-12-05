@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  api, ApiError, money, roleLabel, statusLabel, toolLabel, type ChatHistory,
+  api, ApiError, chatHistory, money, roleLabel, statusLabel, toolLabel, type ChatHistory,
   type ChatResult, type Criteria, type Intent, type Offer, type Order, type Product,
   type ProductInput, type StoreOverview, type Shop, type ToolStep, type Workspace,
 } from "./api";
@@ -22,6 +22,12 @@ const demoPrompt: Record<string, string> = {
   studio: "Подбери оборудование для записи подкастов на двух человек. Нужны два микрофона, аудиоинтерфейс и две пары наушников. Бюджет 25 000 ₽. Убедись, что всё работает вместе, и предложи другие варианты, если они есть.",
   brew: "Подбери комплект для приготовления кофе на двоих: воронку, фильтры и ручную кофемолку. Бюджет 7 000 ₽. Проверь совместимость.",
 };
+const sampleCriteria: Criteria = { budget_minor: 2500000, needs: [
+  { role: "microphone", quantity: 2 },
+  { role: "interface", quantity: 1, min_capacity: 2 },
+  { role: "headphones", quantity: 2 },
+] };
+const catalogPageSize = 20;
 const messagesForEvent: Record<string, string> = {
   intent_saved: "Покупка отложена", intent_assessed: "Цена предложения проверена",
   intent_canceled: "Отслеживание остановлено", catalog_product_updated: "Каталог обновлён",
@@ -51,6 +57,13 @@ function OfferCard({ offer, label, previous = null }: { offer: Offer; label?: st
   const excludedLabel = { capacity: "Не подходит по характеристикам", stock: "В наличии меньше, чем нужно", family: "Подходит к другому комплекту" };
   return <section className="offer">
     <div className="offer-head"><div className="eyebrow">{label ?? "Подобранный комплект"}</div><Status state={offer.state}/></div>
+    {offer.criteria && <details className="alternatives" open>
+      <summary>Условия подбора · бюджет {money(offer.criteria.budget_minor)}</summary>
+      <ul>{offer.criteria.needs.map(need => <li key={need.role}>
+        {roleLabel[need.role] ?? need.role} — {need.quantity} шт.
+        {(need.min_capacity ?? 1) > 1 && ` · вместимость или число подключений от ${need.min_capacity}`}
+      </li>)}</ul>
+    </details>}
     <div className="offer-price">
       <div className="offer-total">{offer.amount_minor === null ? "Цена пока неизвестна" : money(offer.amount_minor)}</div>
       {change !== 0 && <span className="previous-price">Было {change > 0 ? <del>{money(previous)}</del> : money(previous)}</span>}
@@ -69,10 +82,16 @@ function OfferCard({ offer, label, previous = null }: { offer: Offer; label?: st
 }
 function ToolLog({ steps, usage, reported }: { steps: ToolStep[]; usage: ChatResult["usage"]; reported: number }) {
   if (!steps.length) return null;
+  const stepLabel = (step: ToolStep) => {
+    if (step.name === "calculate_offer" && step.result && typeof step.result === "object" && "purpose" in step.result) {
+      return step.result.purpose === "alternative" ? "Проверка варианта с другими условиями" : "Расчёт по условиям покупки";
+    }
+    return toolLabel[step.name] ?? "Проверка данных";
+  };
   return <details className="tool-log">
     <summary className="tool-title"><strong>Как помощник подобрал товары</strong></summary>
     <ol className="tool-steps">{steps.map((step, index) => <li key={index}>
-      {toolLabel[step.name] ?? "Проверка данных"}{!step.ok && " — не удалось завершить"}
+      {stepLabel(step)}{!step.ok && " — не удалось завершить"}
     </li>)}</ol>
     <details className="tool-technical">
     <summary>Технические данные подбора</summary>
@@ -103,7 +122,7 @@ function Answer({ message }: { message: string }) {
   })}</div>;
 }
 
-type Turn = { question: string; reply?: ChatResult; error?: string };
+type Turn = { question: string; reply?: ChatResult; error?: string; errorCode?: string };
 type Run = (key: string, operation: () => Promise<void>) => Promise<void>;
 function AgentPanel({ shop, model, pending, send, save, openIntents }: {
   shop: Shop; model: string | null; pending: string;
@@ -119,10 +138,7 @@ function AgentPanel({ shop, model, pending, send, save, openIntents }: {
     event.preventDefault();
     const question = message.trim();
     if (!question || sending || !model) return;
-    const history: ChatHistory[] = turns.flatMap(turn => turn.reply ? [
-      { role: "user" as const, content: turn.question },
-      { role: "assistant" as const, content: turn.reply.message.slice(0, 2000) },
-    ] : []).slice(-6);
+    const history = chatHistory(turns, question);
     setTurns(current => [...current, { question }]);
     setMessage("");
     setSending(true);
@@ -131,7 +147,9 @@ function AgentPanel({ shop, model, pending, send, save, openIntents }: {
       setAllowSave(false);
       setTurns(current => [...current.slice(0, -1), { question, reply }]);
     } catch (error) {
-      setTurns(current => [...current.slice(0, -1), { question, error: ErrorText(error) }]);
+      setTurns(current => [...current.slice(0, -1), {
+        question, error: ErrorText(error), errorCode: error instanceof ApiError ? error.code : undefined,
+      }]);
       setMessage(question);
     } finally { setSending(false); }
   }
@@ -157,7 +175,7 @@ function AgentPanel({ shop, model, pending, send, save, openIntents }: {
             {turn.reply.offer && <OfferCard offer={turn.reply.offer}/>}
             {turn.reply.offer?.criteria && (saved.includes(index) || turn.reply.saved_intent ?
               <button className="button secondary" onClick={openIntents}>Посмотреть отложенную покупку →</button> :
-              <button className="button primary" disabled={!!pending} onClick={async () => {
+              index === turns.length - 1 && <button className="button primary" disabled={!!pending || sending} onClick={async () => {
                 if (turn.reply?.offer?.criteria && await save(turn.reply.offer.criteria)) setSaved(items => [...items, index]);
               }}>Отслеживать предложение</button>
             )}
@@ -166,12 +184,16 @@ function AgentPanel({ shop, model, pending, send, save, openIntents }: {
         {sending && <div className="working" role="status"><span>✦</span> Смотрим, что есть в магазине…</div>}
       </div>
       {!model && <Notice>Помощник сейчас недоступен. Вы можете посмотреть каталог и отложенные покупки.</Notice>}
+      {!!turns.length && <div className="table-actions"><button type="button" className="button secondary"
+        disabled={sending} onClick={() => { setTurns([]); setMessage(""); setSaved([]); setAllowSave(false); }}>
+        Новая беседа
+      </button></div>}
       <form className="composer" onSubmit={submit}>
         <label className="sr-only" htmlFor="prompt">Расскажите, что хотите купить</label>
         <textarea id="prompt" value={message} maxLength={2000} onChange={event => setMessage(event.target.value)} placeholder="Опишите, что хотите купить…" rows={2}/>
         <button type="submit" className="send" disabled={sending || !message.trim() || !model} aria-label="Отправить">↑</button>
         <label className="consent"><input type="checkbox" checked={allowSave} disabled={sending}
-          onChange={event => setAllowSave(event.target.checked)}/> Отслеживать предложение, если цена выше бюджета</label>
+          onChange={event => setAllowSave(event.target.checked)}/> Сохранить проверенные условия покупки</label>
       </form>
     </section>
     <aside className="guide panel">
@@ -189,19 +211,19 @@ function AgentPanel({ shop, model, pending, send, save, openIntents }: {
 const newProduct: ProductInput & { sku: string } = {
   sku: "", name: "", role: "", family: "", capacity: 1, unit_price_minor: 0, stock: 0,
 };
-function Catalog({ products, editable, update, busy, reprice }: {
+function Catalog({ products, editable, update, busy, reprice, query, page, loading, search, flip }: {
   products: Product[]; editable: boolean; update: (sku: string, values: ProductInput) => void; busy: boolean;
   reprice?: () => void;
+  query: string; page: number; loading: boolean; search: (query: string) => void; flip: (page: number) => void;
 }) {
   const [edit, setEdit] = useState<typeof newProduct | null>(null);
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(query);
   const [price, setPrice] = useState("");
   function openProduct(product: typeof newProduct) {
     setEdit(product);
     setPrice(product.unit_price_minor ? String(product.unit_price_minor / 100).replace(".", ",") : "");
   }
-  const matches = products.filter(product =>
-    (editable ? product.name + " " + product.sku : product.name).toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
+  const matches = products.slice(0, catalogPageSize);
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!edit) return;
@@ -213,11 +235,19 @@ function Catalog({ products, editable, update, busy, reprice }: {
     <section className="panel">
       <div className="section-head"><div className="icon-tile">▤</div><div><h2>Товары магазина</h2><p>Цены и наличие</p></div>
       {editable && <button className="button primary align-right" onClick={() => openProduct(newProduct)}>Добавить товар</button>}</div>
-      <div className="table-actions"><input className="field" placeholder={editable ? "Название или код товара" : "Название товара"} aria-label="Поиск товара" value={filter} onChange={event => setFilter(event.target.value)}/>
-      {reprice && <button className="button secondary" disabled={busy || products.some(item => item.sku === "interface-2" && item.unit_price_minor === 650000)} onClick={reprice}>Имитировать скидку до 6 500 ₽</button>}</div>
-      {matches.length ? <div className="table-wrap"><table><thead><tr><th>Товар</th><th>Роль</th><th>Группа</th><th>Цена</th><th>В наличии</th>{editable && <th/>}</tr></thead>
+      <form className="table-actions" onSubmit={event => { event.preventDefault(); search(filter.trim()); }}>
+        <input className="field" maxLength={100} placeholder="Название или код товара" aria-label="Поиск товара" value={filter} onChange={event => setFilter(event.target.value)}/>
+        <button className="button secondary" type="submit">Найти</button>
+        {reprice && <button type="button" className="button secondary" disabled={busy || products.some(item => item.sku === "interface-2" && item.unit_price_minor === 650000)} onClick={reprice}>Имитировать скидку до 6 500 ₽</button>}
+      </form>
+      {!loading && (matches.length ? <div className="table-wrap"><table><thead><tr><th>Товар</th><th>Роль</th><th>Группа</th><th>Цена</th><th>В наличии</th>{editable && <th/>}</tr></thead>
       <tbody>{matches.map(product => <tr key={product.sku}><td><strong>{product.name}</strong>{editable && <small>{product.sku}</small>}</td><td>{roleLabel[product.role] ?? product.role}</td><td>{product.family} · {product.capacity}</td><td>{money(product.unit_price_minor)}</td><td>{product.stock} шт.</td>{editable && <td><button className="text-button" onClick={() => openProduct(product)}>Изменить</button></td>}</tr>)}</tbody></table></div> :
-      <Empty>Подходящих товаров пока нет.</Empty>}
+      <Empty>Подходящих товаров пока нет.</Empty>)}
+      {!loading && (page > 0 || products.length > catalogPageSize) && <nav className="table-actions" aria-label="Страницы каталога">
+        <button className="button secondary" disabled={page === 0} onClick={() => flip(page - 1)}>Назад</button>
+        <span>Страница {page + 1}</span>
+        <button className="button secondary" disabled={products.length <= catalogPageSize} onClick={() => flip(page + 1)}>Дальше</button>
+      </nav>}
     </section>
     {edit && <form className="panel product-form" onSubmit={submit}>
       <div className="section-head"><h2>Карточка товара</h2><button type="button" className="text-button align-right" onClick={() => setEdit(null)}>Закрыть</button></div>
@@ -271,7 +301,9 @@ function Orders({ rows, shop, busy, pay, refresh }: {
     <div className="order-main">
       <div className="order-price">{money(order.amount_minor)}</div>
       {order.provider_status && <details className="payment-details"><summary>Данные ЮKassa</summary><small>Статус: {order.provider_status}</small></details>}
-      {order.state === "unknown" && <Notice>Уточняем, прошла ли оплата. Дождитесь подтверждения ЮKassa.</Notice>}
+      {order.state === "unknown" && <Notice>{order.provider_id
+        ? "Результат оплаты пока неизвестен. Проверьте статус этого заказа."
+        : "Результат оплаты пока неизвестен. Обратитесь в магазин и сообщите номер заказа."}</Notice>}
       {order.state === "dispatching" && <Notice>Готовим ссылку для оплаты. Это может занять несколько секунд.</Notice>}
       {order.state === "confirmed" && shop.role === "buyer" && (shop.payments ?
         <button className="button primary" disabled={busy} onClick={() => {
@@ -355,6 +387,9 @@ function ShopScreen({ shop, page, go, model, demo, token }: {
   const [loaded, setLoaded] = useState<string>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [revision, invalidate] = useState(0);
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [catalogPage, setCatalogPage] = useState(0);
+  const [sample, setSample] = useState<Offer | null>(null);
   const reload = () => invalidate(current => current + 1);
 
   useEffect(() => {
@@ -370,7 +405,9 @@ function ShopScreen({ shop, page, go, model, demo, token }: {
         const intents = await api<Intent[]>(base + "/intents", token, "GET", undefined, controller.signal);
         if (!controller.signal.aborted) setData(current => ({ ...current, intents }));
       } else if (resource === "catalog") {
-        const products = await api<Product[]>(base + "/catalog", token, "GET", undefined, controller.signal);
+        const params = new URLSearchParams({ query: catalogQuery, offset: String(catalogPage * catalogPageSize),
+          limit: String(catalogPageSize + 1) });
+        const products = await api<Product[]>(base + "/catalog?" + params, token, "GET", undefined, controller.signal);
         if (!controller.signal.aborted) setData(current => ({ ...current, products }));
       } else if (resource === "orders") {
         const orders = await api<Order[]>(base + "/orders", token, "GET", undefined, controller.signal);
@@ -399,7 +436,7 @@ function ShopScreen({ shop, page, go, model, demo, token }: {
       }
     });
     return () => { controller.abort(); stop(); };
-  }, [resource, base, token, revision]);
+  }, [resource, base, token, revision, catalogQuery, catalogPage]);
 
   const execute: Run = async (key, operation) => {
     if (busy.current) return;
@@ -464,7 +501,18 @@ function ShopScreen({ shop, page, go, model, demo, token }: {
     {resource && loaded !== resource && (loadFailed ?
       <button className="button secondary" onClick={reload}>Загрузить ещё раз</button> :
       <div className="loading" role="status">Загружаем данные…</div>)}
-    {shop.role === "buyer" && <div hidden={page !== "agent"}>
+    {demoStudio && !model && page === "agent" && <section className="panel stack">
+      <div><h2>Пример покупки без ИИ</h2>
+        <p>Проверим по каталогу комплект для подкаста на двух человек с бюджетом 25 000 ₽.</p></div>
+      <button className="button secondary" disabled={!!pending} onClick={() => void execute("sample", async () => {
+        setSample(await api<Offer>(base + "/offers/quote", token, "POST", sampleCriteria));
+      })}>Рассчитать комплект</button>
+      {sample && <><OfferCard offer={sample}/>
+        <button className="button primary" disabled={!!pending} onClick={async () => {
+          if (await save(sampleCriteria)) { setSample(null); go("intents"); }
+        }}>Отслеживать предложение</button></>}
+    </section>}
+    {shop.role === "buyer" && (!demoStudio || model) && <div hidden={page !== "agent"}>
       <AgentPanel shop={shop} model={model} pending={pending} save={save} openIntents={() => go("intents")}
         send={async (message, history, allow_save) => {
           return api<ChatResult>(base + "/chat", token, "POST", { message, history, allow_save });
@@ -480,7 +528,9 @@ function ShopScreen({ shop, page, go, model, demo, token }: {
         await api<Order>(base + "/intents/" + intent.id + "/confirm", token, "POST", { offer_version: version, confirmed: true });
         go("orders");
       }); }}/> : <Notice>Отложенные покупки видит только сам покупатель. Общие показатели есть в обзоре.</Notice>)}
-    {page === "catalog" && loaded === "catalog" && <Catalog products={data.products} editable={shop.role === "admin"} busy={!!pending}
+    {page === "catalog" && <Catalog products={data.products} editable={shop.role === "admin"} busy={!!pending}
+      loading={loaded !== "catalog"} query={catalogQuery} page={catalogPage} flip={setCatalogPage}
+      search={query => { setCatalogPage(0); setCatalogQuery(query); }}
       reprice={demoStudio ? reprice : undefined} update={(sku, values) => { void execute("product", async () => {
         await api(base + "/catalog/" + encodeURIComponent(sku), token, "PUT", values);
         reload();

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from .agent import Agent
+from .agent import Agent, LlmFailure
 from .body_limit import BodyLimit
 from .demo import COOKIE, PREFIX, PUBLIC_BUYER, TTL, Demo
 from .models import (
@@ -56,7 +56,10 @@ def create_app(settings: Settings | None = None):
 
     @app.exception_handler(DomainError)
     async def domain_error(_request, exc):
-        return JSONResponse(status_code=exc.status, content={"error": exc.code})
+        content = {"error": exc.code}
+        if isinstance(exc, LlmFailure):
+            content["diagnostic"] = exc.diagnostic
+        return JSONResponse(status_code=exc.status, content=content)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _exc):
@@ -183,8 +186,10 @@ def create_app(settings: Settings | None = None):
         store_id: Identifier, request: Request,
         query: Annotated[str, Query(max_length=100)] = "",
         max_price: Annotated[int | None, Query(gt=0, le=100_000_000)] = None,
+        offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
     ):
-        return request.app.state.store.search(store_id, query, max_price)
+        return request.app.state.store.search(store_id, query, max_price, offset=offset, limit=limit)
 
     @app.post(prefix + "/catalog/availability", dependencies=[Depends(principal)])
     def availability(store_id: Identifier, request: Request, body: Availability):

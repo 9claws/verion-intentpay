@@ -37,11 +37,16 @@ class PublicDemoTest(unittest.IsolatedAsyncioTestCase):
             for _ in range(8):
                 demo.request(session, "127.0.0.1", chat=True)
             restarted = Demo(store, payment_limit=50)
-            with self.assertRaisesRegex(DomainError, "demo_quota_exceeded"):
+            with self.assertRaisesRegex(DomainError, "demo_chat_session_limit"):
                 restarted.request(session, "127.0.0.1", chat=True)
+            restarted.request(session, "127.0.0.1")
             with store.transaction(write=True) as db:
+                db.execute("UPDATE demo_limits SET hits=80 WHERE scope='chat-global'")
                 restarted.charge_payment(db, session, 2450000)
-            with self.assertRaisesRegex(DomainError, "demo_quota_exceeded"):
+            with self.assertRaisesRegex(DomainError, "demo_chat_daily_limit"):
+                restarted.request("different-session", "127.0.0.1", chat=True)
+            restarted.request("different-session", "127.0.0.1")
+            with self.assertRaisesRegex(DomainError, "demo_payment_session_limit"):
                 with store.transaction(write=True) as db:
                     restarted.charge_payment(db, session, 2450000)
             with self.assertRaisesRegex(DomainError, "demo_payment_disabled"):
@@ -50,7 +55,7 @@ class PublicDemoTest(unittest.IsolatedAsyncioTestCase):
             for index in range(49):
                 with store.transaction(write=True) as db:
                     restarted.charge_payment(db, f"separate-session-{index}", 2500000)
-            with self.assertRaisesRegex(DomainError, "demo_quota_exceeded"):
+            with self.assertRaisesRegex(DomainError, "demo_payment_daily_limit"):
                 with store.transaction(write=True) as db:
                     restarted.charge_payment(db, "session-51", 2450000)
 
@@ -63,10 +68,11 @@ class PublicDemoTest(unittest.IsolatedAsyncioTestCase):
             ({"tool_calls": [
                 call("one", "search_catalog", {"query": "микрофон"}),
                 call("two", "check_availability", {"sku": "mic-1", "quantity": 2}),
-            ]}, {"prompt_tokens": 70, "completion_tokens": 20}),
-            ({"tool_calls": [call("three", "calculate_offer", CRITERIA)]},
-             {"prompt_tokens": 90, "completion_tokens": 20}),
-            ({"content": "Результат подбора"}, {"prompt_tokens": 100, "completion_tokens": 5}),
+            ]}, {"prompt_tokens": 70, "completion_tokens": 20}, None),
+            ({"tool_calls": [call("three", "calculate_offer", CRITERIA | {"purpose": "original"})]},
+             {"prompt_tokens": 90, "completion_tokens": 20}, None),
+            ({"tool_calls": [call("four", "select_offer", {"quote_id": 3, "budget_source": "25 000 ₽"})]},
+             {"prompt_tokens": 100, "completion_tokens": 5}, None),
         ]
         secret = "local-synthetic-provider-key"
         with tempfile.TemporaryDirectory() as folder:
@@ -85,13 +91,15 @@ class PublicDemoTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await second.get("/v1/workspace")).status_code, 200)
                 self.assertNotEqual(first.cookies[COOKIE], second.cookies[COOKIE])
                 with patch.object(LlmAdapter, "complete", side_effect=model_responses):
-                    chat = await first.post(BASE + "/chat", json={"message": "Тестовый комплект"})
+                    chat = await first.post(BASE + "/chat", json={
+                        "message": "Два микрофона, две пары наушников и аудиоинтерфейс на два входа. Бюджет 25 000 ₽.",
+                    })
                 self.assertEqual(chat.status_code, 200, chat.text)
                 quote = chat.json()["offer"]
                 self.assertEqual((quote["state"], quote["amount_minor"]), ("over_budget", 2750000))
                 self.assertIn({"sku": "interface-1", "name": "Аудиоинтерфейс с одним входом XLR",
                                "reason": "capacity"}, quote["excluded"])
-                self.assertEqual([step["round"] for step in chat.json()["tool_calls"]], [1, 1, 2])
+                self.assertEqual([step["round"] for step in chat.json()["tool_calls"]], [1, 1, 2, 3])
                 self.assertEqual(chat.json()["tool_calls"][1]["result"]["available"], True)
 
                 save = await first.post(BASE + "/intents", json={"consent": True, "criteria": quote["criteria"]})
@@ -159,3 +167,15 @@ class PublicDemoTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.put(base + "/catalog/part", headers=admin, json=product)).status_code, 200)
                 self.assertEqual(len((await client.get(base + "/catalog", headers=buyer)).json()), 1)
                 self.assertEqual((await client.get(base + "/catalog")).status_code, 401)
+
+                for index in range(21):
+                    item = product | {"name": f"Позиция {index:02}"}
+                    response = await client.put(f"{base}/catalog/part-{index:02}", headers=admin, json=item)
+                    self.assertEqual(response.status_code, 200)
+                response = await client.get(base + "/catalog?limit=20&offset=20", headers=admin)
+                self.assertEqual([item["sku"] for item in response.json()], ["part-19", "part-20"])
+                response = await client.get(base + "/catalog?query=Позиция+20&limit=1", headers=admin)
+                self.assertEqual([item["sku"] for item in response.json()], ["part-20"])
+                self.assertEqual((await client.get(base + "/catalog?limit=51", headers=admin)).status_code, 422)
+                self.assertEqual((await client.get("/v1/stores/studio/catalog?offset=20",
+                                                   headers=admin)).status_code, 401)

@@ -33,13 +33,13 @@ class Demo:
         return hashlib.sha256(value.encode()).hexdigest()[:32]
 
     @staticmethod
-    def charge(db, key, period, limit):
+    def charge(db, key, period, limit, code="demo_quota_exceeded"):
         changed = db.execute("""
             INSERT INTO demo_limits VALUES (?, ?, 1)
             ON CONFLICT(scope, period) DO UPDATE SET hits=hits+1 WHERE hits < ?
         """, (key, period, limit)).rowcount
         if changed != 1:
-            raise DomainError("demo_quota_exceeded", 429)
+            raise DomainError(code, 429)
 
     @staticmethod
     def store_id(session, alias):
@@ -78,11 +78,11 @@ class Demo:
             self.charge(db, "http:" + session, now // 60, 120)
             self.charge(db, "http-ip:" + self.digest(ip), now // 60, 240)
             if chat:
-                self.charge(db, "chat:" + session, 0, 8)
-                self.charge(db, "chat-global", now // 86400, 80)
+                self.charge(db, "chat:" + session, 0, 8, "demo_chat_session_limit")
+                self.charge(db, "chat-global", now // 86400, 80, "demo_chat_daily_limit")
 
     def charge_payment(self, db, session, amount_minor):
         if not self.payment_limit or amount_minor > 2_500_000:
             raise DomainError("demo_payment_disabled", 403)
-        self.charge(db, "payment:" + session, 0, 1)
-        self.charge(db, "payment-global", int(time()) // 86400, self.payment_limit)
+        self.charge(db, "payment:" + session, 0, 1, "demo_payment_session_limit")
+        self.charge(db, "payment-global", int(time()) // 86400, self.payment_limit, "demo_payment_daily_limit")

@@ -32,12 +32,27 @@ export type ChatResult = {
 };
 export type ChatHistory = { role: "assistant" | "user"; content: string };
 
+export function chatHistory(
+  turns: { question: string; reply?: { message: string }; errorCode?: string }[], nextQuestion: string,
+): ChatHistory[] {
+  const history: ChatHistory[] = [];
+  turns.forEach((turn, index) => {
+    if (turn.errorCode === "secret_in_agent_context") return;
+    if (index === turns.length - 1 && !turn.reply && turn.question === nextQuestion) return;
+    history.push({ role: "user", content: turn.question });
+    if (turn.reply?.message) history.push({ role: "assistant", content: turn.reply.message.slice(0, 2000) });
+  });
+  return history.slice(-6);
+}
+
 export const errors: Record<string, string> = {
   llm_not_configured: "Помощник пока недоступен. Каталог и отложенные покупки можно открыть без него.",
   llm_unavailable: "Помощник сейчас не отвечает. Попробуйте чуть позже.",
   llm_tool_limit: "Помощник не успел закончить подбор. Уточните, что для вас важнее, и отправьте запрос ещё раз.",
   llm_tool_protocol_error: "Не получилось подобрать товары. Попробуйте сформулировать запрос иначе.",
   llm_empty_response: "Помощник не ответил. Попробуйте отправить запрос ещё раз.",
+  llm_output_truncated: "Помощник не успел завершить ответ. Попробуйте сократить запрос.",
+  llm_context_limit: "Диалог стал слишком длинным для подбора. Откройте новую беседу или сократите запрос.",
   offer_version_changed: "Цена или состав комплекта изменились. Проверьте обновлённое предложение.",
   stock_changed: "Наличие товаров изменилось. Проверьте обновлённое предложение.",
   offer_not_payable: "Для заказа нужен комплект, который есть в наличии и подходит по бюджету.",
@@ -47,6 +62,10 @@ export const errors: Record<string, string> = {
   provider_id_unavailable: "ЮKassa ещё не сообщила, что с платежом. Дождитесь подтверждения.",
   payment_status_unavailable: "Не удалось уточнить статус в ЮKassa. Попробуйте проверить его позже.",
   demo_quota_exceeded: "Достигнут лимит демоверсии. Попробуйте позже.",
+  demo_chat_session_limit: "Вы использовали все запросы к помощнику в этой демосессии. Каталог и заказы остаются доступны.",
+  demo_chat_daily_limit: "Помощник исчерпал дневной лимит демостенда. Каталог и заказы остаются доступны.",
+  demo_payment_session_limit: "В этой демосессии уже была одна попытка оплаты. Проверьте существующий заказ.",
+  demo_payment_daily_limit: "Дневной лимит тестовых оплат исчерпан. Заказ остаётся подтверждённым.",
   demo_session_required: "Время работы в демоверсии истекло. Обновите страницу.",
   unauthorized: "Не удалось войти. Проверьте ключ доступа.",
   invalid_request: "Проверьте, как заполнены поля.",
@@ -96,5 +115,5 @@ export const roleLabel: Record<string, string> = {
 };
 export const toolLabel: Record<string, string> = {
   search_catalog: "Поиск по каталогу", check_availability: "Проверка наличия",
-  calculate_offer: "Расчёт комплекта", save_intent: "Отслеживание предложения",
+  calculate_offer: "Расчёт комплекта", select_offer: "Сверка с условиями покупки", save_intent: "Отслеживание предложения",
 };

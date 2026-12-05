@@ -41,6 +41,8 @@ sudoedit /etc/intentpay/intentpay.env
 
 Укажите `LLM_BASE_URL=https://ai.reg.cloud/v1`, `LLM_MODEL=deepseek-v4.1-flash` и значение `LLM_API_KEY` непосредственно в файле на сервере. Оставьте `INTENTPAY_PUBLIC_DEMO=1`, `INTENTPAY_ENABLE_PAYMENTS=0`, `INTENTPAY_DEMO_PAYMENT_LIMIT=0` и пустую привязку ЮKassa. Демокаталоги Studio Sound и Brew Supply существуют внутри приложения. В наличии один конкурсный тестовый магазин ЮKassa.
 
+Допустимый диапазон `INTENTPAY_DEMO_PAYMENT_LIMIT` — от 0 до 50 попыток создания платежа на стенд в сутки. Ненулевое значение требует отдельного разрешения владельца и настроенной платёжной привязки для Studio Sound. Ограничения на одну попытку в сессии и сумму до 25 000 ₽ на заказ действуют при любом ненулевом лимите.
+
 ```bash
 sudo install -m 0644 deploy/intentpay.service /etc/systemd/system/intentpay.service
 sudo systemctl daemon-reload

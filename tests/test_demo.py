@@ -29,24 +29,30 @@ class PublicDemoTest(unittest.IsolatedAsyncioTestCase):
         from intentpay.demo import Demo
         from intentpay.store import Store
 
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, patch("intentpay.demo.time", return_value=1_800_000_000):
             store = Store(Path(folder) / "db")
-            demo = Demo(store, payment_limit=1)
+            demo = Demo(store, payment_limit=50)
             session = demo.resolve(demo.open(None, "127.0.0.1"))
             self.assertIsNotNone(session)
             for _ in range(8):
                 demo.request(session, "127.0.0.1", chat=True)
-            restarted = Demo(store, payment_limit=1)
+            restarted = Demo(store, payment_limit=50)
             with self.assertRaisesRegex(DomainError, "demo_quota_exceeded"):
                 restarted.request(session, "127.0.0.1", chat=True)
             with store.transaction(write=True) as db:
                 restarted.charge_payment(db, session, 2450000)
             with self.assertRaisesRegex(DomainError, "demo_quota_exceeded"):
                 with store.transaction(write=True) as db:
-                    restarted.charge_payment(db, "another-session", 2450000)
+                    restarted.charge_payment(db, session, 2450000)
             with self.assertRaisesRegex(DomainError, "demo_payment_disabled"):
                 with store.transaction(write=True) as db:
-                    restarted.charge_payment(db, session, 2500001)
+                    restarted.charge_payment(db, "over-amount", 2500001)
+            for index in range(49):
+                with store.transaction(write=True) as db:
+                    restarted.charge_payment(db, f"separate-session-{index}", 2500000)
+            with self.assertRaisesRegex(DomainError, "demo_quota_exceeded"):
+                with store.transaction(write=True) as db:
+                    restarted.charge_payment(db, "session-51", 2450000)
 
     async def test_jury_path_and_session_store_isolation(self):
         def call(id_, name, args):

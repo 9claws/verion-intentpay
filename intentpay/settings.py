@@ -105,8 +105,8 @@ class Settings:
         if demo_flag not in ("0", "1"):
             problems.append("INTENTPAY_PUBLIC_DEMO: expected 0 or 1")
         demo_limit = os.getenv("INTENTPAY_DEMO_PAYMENT_LIMIT", "0")
-        if demo_limit not in tuple(str(value) for value in range(11)):
-            problems.append("INTENTPAY_DEMO_PAYMENT_LIMIT: expected an integer from 0 to 10")
+        if demo_limit not in tuple(str(value) for value in range(51)):
+            problems.append("INTENTPAY_DEMO_PAYMENT_LIMIT: expected an integer from 0 to 50")
         elif demo_limit != "0" and (demo_flag != "1" or not enabled or payment_store != "studio"):
             problems.append("INTENTPAY_DEMO_PAYMENT_LIMIT: requires public demo and payment writes for studio")
 

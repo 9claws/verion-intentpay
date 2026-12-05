@@ -69,3 +69,23 @@ class SettingsTest(unittest.TestCase):
         self.assertIsNotNone(config.payment_for("studio", write=False))
         with self.assertRaisesRegex(DomainError, "live_payment_disabled"):
             config.payment_for("studio", write=True)
+
+    def test_public_demo_payment_limit_bounds_and_write_gate(self):
+        env = {
+            "INTENTPAY_ACCESS_JSON": ACCESS, "INTENTPAY_PUBLIC_DEMO": "1",
+            "INTENTPAY_ENABLE_PAYMENTS": "1", "INTENTPAY_PAYMENT_STORE": "studio",
+            "INTENTPAY_TEST_SHOP_ID": "demo-id", "YOOKASSA_SHOP_ID": "demo-id",
+            "YOOKASSA_MCP_URL": ENDPOINT, "YOOKASSA_MCP_TOKEN": "synthetic-bearer",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(Settings.from_env().demo_payment_limit, 0)
+        with patch.dict(os.environ, env | {"INTENTPAY_DEMO_PAYMENT_LIMIT": "50"}, clear=True):
+            self.assertEqual(Settings.from_env().demo_payment_limit, 50)
+        with patch.dict(os.environ, env | {"INTENTPAY_DEMO_PAYMENT_LIMIT": "51"}, clear=True):
+            with self.assertRaisesRegex(ConfigurationError, "INTENTPAY_DEMO_PAYMENT_LIMIT: expected an integer from 0 to 50"):
+                Settings.from_env()
+        with patch.dict(os.environ, env | {
+            "INTENTPAY_DEMO_PAYMENT_LIMIT": "50", "INTENTPAY_ENABLE_PAYMENTS": "0",
+        }, clear=True):
+            with self.assertRaisesRegex(ConfigurationError, "requires public demo and payment writes for studio"):
+                Settings.from_env()

@@ -15,7 +15,8 @@ from mcp.shared.exceptions import McpError
 
 from yookassa_mcp import BEARER_TOKEN, ENDPOINT, call_read_tool, connect, list_tools
 
-from .payments import PAYMENT_ID, PaymentFailure, PaymentStatus, result_object
+from .payments import PAYMENT_ID, PaymentFailure, PaymentStatus, TransactionGuard, result_object
+from .store import Store
 
 
 def lookup_order(path, prefix):
@@ -24,7 +25,9 @@ def lookup_order(path, prefix):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         rows = db.execute(
-            "SELECT id, store_id, state, amount_minor, provider_id FROM orders WHERE id LIKE ? LIMIT 2",
+            "SELECT o.id, o.store_id, o.state, o.amount_minor, o.provider_id, i.buyer "
+            "FROM orders o JOIN intents i ON i.store_id=o.store_id AND i.id=o.intent_id "
+            "WHERE o.id LIKE ? LIMIT 2",
             (prefix.lower() + "%",),
         ).fetchall()
         if len(rows) != 1:
@@ -38,6 +41,19 @@ def lookup_order(path, prefix):
             raise ValueError("Order has no recorded dispatch attempt")
         order["dispatch"] = datetime.fromisoformat(dispatch["created_at"])
     return order
+
+
+def mark_interrupted(path, prefix):
+    order = lookup_order(path, prefix)
+    if order["state"] not in {"dispatching", "unknown"}:
+        raise ValueError("Only dispatching or unknown orders may be marked interrupted")
+    if datetime.now(UTC) - order["dispatch"] < timedelta(minutes=5):
+        raise ValueError("Wait at least five minutes since dispatch")
+    updated = TransactionGuard(Store(path)).mark_unknown(
+        order["store_id"], order["buyer"], order["id"],
+        PaymentFailure("create", "process_interrupted", "Operator marked an interrupted dispatch"),
+    )
+    return {"order": order["id"][:8], "state": updated["state"]}
 
 
 def payment_window(dispatched, *, timespec="milliseconds"):
@@ -137,8 +153,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--order", required=True)
-    parser.add_argument("--shop-id", required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--shop-id")
+    action.add_argument("--inspect-local", action="store_true")
+    action.add_argument("--mark-interrupted-after-stop", action="store_true",
+                        help="After all application workers have stopped, mark a dispatch unknown locally")
     args = parser.parse_args()
+    if args.inspect_local or args.mark_interrupted_after_stop:
+        try:
+            if args.inspect_local:
+                order = lookup_order(args.db, args.order)
+                report = {"order": order["id"][:8], "state": order["state"],
+                          "dispatch_utc": order["dispatch"].isoformat(), "provider_id_known": bool(order["provider_id"])}
+            else:
+                report = mark_interrupted(args.db, args.order)
+        except ValueError as exc:
+            parser.exit(2, str(exc) + "\n")
+        except sqlite3.Error:
+            parser.exit(2, "Could not access the order database.\n")
+        print(json.dumps(report))
+        return 0
     token = os.getenv("YOOKASSA_MCP_TOKEN", "")
     if os.getenv("YOOKASSA_MCP_URL") != ENDPOINT or os.getenv("YOOKASSA_SHOP_ID") != args.shop_id \
             or not re.fullmatch(r"[0-9]+", args.shop_id) or not BEARER_TOKEN.fullmatch(token):

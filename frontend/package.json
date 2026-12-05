@@ -5,7 +5,7 @@
   "type": "module",
   "engines": { "node": ">=22" },
   "scripts": {
-    "test": "node tests/refresh.test.mjs && node tests/answer.test.mjs",
+    "test": "node tests/refresh.test.mjs && node tests/answer.test.mjs && node tests/errors.test.mjs",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && node build.mjs"
   },

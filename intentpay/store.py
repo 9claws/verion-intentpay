@@ -184,14 +184,14 @@ class Store:
             (store_id,),
         ).fetchall()
 
-    def search(self, store_id, query="", max_price=None):
+    def search(self, store_id, query="", max_price=None, *, offset=0, limit=20):
         tokens = query.casefold().split()
         with self.transaction() as db:
             return [
                 dict(p) for p in self.products(db, store_id)
                 if (max_price is None or p["unit_price_minor"] <= max_price * 100)
                 and all(term in f"{p['name']} {p['sku']} {p['role']}".casefold() for term in tokens)
-            ][:20]
+            ][offset:offset + limit]
 
     def availability(self, store_id, sku, quantity):
         with self.transaction() as db:
@@ -265,8 +265,20 @@ class Store:
             evaluated = self.reassess_catalog(db, store_id)
         return {"sku": sku, "reassessed": evaluated}
 
-    def save_intent(self, store_id, buyer, criteria):
+    def save_intent(self, store_id, buyer, criteria, *, reuse_active=False):
         with self.transaction(write=True) as db:
+            if reuse_active:
+                active = db.execute("""
+                    SELECT * FROM intents WHERE store_id=? AND buyer=?
+                    AND state IN ('ready', 'over_budget', 'unavailable', 'checkout')
+                    AND json_extract(criteria, '$.budget_minor')=?
+                    ORDER BY rowid DESC
+                    """, (store_id, buyer, criteria.budget_minor))
+                needs = {need.role: need for need in criteria.needs}
+                for row in active:
+                    prior = Criteria.model_validate_json(row["criteria"])
+                    if {need.role: need for need in prior.needs} == needs:
+                        return self.intent_view(db, row)
             intent_id = str(uuid4())
             db.execute("INSERT INTO intents VALUES (?, ?, ?, ?, 'unavailable', 0)",
                        (store_id, intent_id, buyer, criteria.model_dump_json()))

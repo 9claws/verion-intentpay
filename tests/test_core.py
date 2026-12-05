@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from intentpay.agent import Agent, LlmAdapter
 from intentpay.models import ConfirmOffer, Criteria, DomainError, ProductInput, SaveIntent
 from intentpay.payments import PaymentStatus, TransactionGuard
+from intentpay.reconcile import mark_interrupted
 from intentpay.store import Store
 
 BUYER = "buyer-1"
@@ -172,24 +173,26 @@ class CoreTest(unittest.TestCase):
                 api_key = "synthetic-llm-secret"
                 round = 0
 
-                async def complete(self, client, messages, tools, forbidden_values):
+                async def complete(self, client, messages, tools, forbidden_values, *, max_tokens=1024):
                     self.round += 1
                     advertised = {t["function"]["name"] for t in tools}
-                    self_test.assertEqual("save_intent" in advertised, allow_save)
+                    self_test.assertNotIn("save_intent", advertised)
                     self_test.assertNotIn("create_payment", advertised)
                     self_test.assertNotIn(self.api_key, json.dumps(messages))
                     if self.round == 1:
                         return {"tool_calls": [
                             call("search_catalog", {"query": "микрофон", "max_price": 10000}),
-                            call("calculate_offer", CRITERIA.model_dump()),
-                        ]}, {"prompt_tokens": 10, "completion_tokens": 5}
+                            call("calculate_offer", CRITERIA.model_dump() | {"purpose": "original"}),
+                        ]}, {"prompt_tokens": 10, "completion_tokens": 5}, None
                     if self.round == 2:
-                        return {"tool_calls": [call("save_intent", CRITERIA.model_dump())]}, {}
-                    return {"content": "Готово"}, {}
+                        choices = {"quote_id": 2, "budget_source": "25 000 ₽"}
+                        return {"tool_calls": [call("select_offer", choices)]}, {}, None
+                    return {"content": "ready"}, {}, None
 
             self_test = self
             agent = Agent(self.store, ScriptedModel())
-            return await agent.run("studio", BUYER, "Комплект для подкаста", allow_save=allow_save)
+            return await agent.run("studio", BUYER, "Два микрофона и две пары наушников для подкаста. Бюджет 25 000 ₽.",
+                                   allow_save=allow_save)
 
         without_consent = asyncio.run(one_run(False))
         self.assertIsNone(without_consent["saved_intent"])
@@ -206,6 +209,27 @@ class CoreTest(unittest.TestCase):
                 asyncio.run(adapter.complete(None, [{"content": "test-token-secret"}], [],
                                              (adapter.api_key,)))
             post.assert_not_called()
+
+    def test_llm_payload_limit_counts_encoded_text_without_sending(self):
+        adapter = LlmAdapter("http://127.0.0.1:8001/v1", "dev-model", "test-token-secret")
+        with patch("httpx.AsyncClient.post") as post:
+            with self.assertRaisesRegex(DomainError, "llm_context_limit"):
+                asyncio.run(adapter.complete(None, [{"content": "я" * 25000}], [], ()))
+            post.assert_not_called()
+
+    def test_interrupted_dispatch_can_only_be_blocked_not_resent(self):
+        order = self.ready_order()
+        self.assertTrue(self.guard.claim("studio", BUYER, order["id"])[1])
+        with self.assertRaisesRegex(ValueError, "five minutes"):
+            mark_interrupted(self.store.path, order["id"])
+        with self.store.transaction(write=True) as db:
+            db.execute("UPDATE events SET created_at='2000-01-01T00:00:00Z' WHERE kind='payment_dispatching'")
+        self.assertEqual(mark_interrupted(self.store.path, order["id"])["state"], "unknown")
+        self.assertEqual(mark_interrupted(self.store.path, order["id"])["state"], "unknown")
+        self.assertFalse(self.guard.claim("studio", BUYER, order["id"])[1])
+        with self.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='payment_unknown'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT stock FROM products WHERE store_id='studio' AND sku='mic-1'").fetchone()[0], 8)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,23 @@
+[Unit]
+Description=Verion IntentPay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=intentpay
+Group=intentpay
+WorkingDirectory=/opt/intentpay
+EnvironmentFile=/etc/intentpay/intentpay.env
+StateDirectory=intentpay
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/intentpay/.venv/bin/uvicorn intentpay.api:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

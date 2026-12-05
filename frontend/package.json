@@ -1,0 +1,22 @@
+{
+  "name": "verion-intentpay-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node tests/refresh.test.mjs && node tests/answer.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && node build.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "esbuild-wasm": "0.25.12",
+    "typescript": "5.9.3"
+  }
+}
